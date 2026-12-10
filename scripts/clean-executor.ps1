@@ -190,7 +190,7 @@ $freedSumMB = [math]::Round($freedSum, 1)
 Log ""
 Log ("[结果] C盘剩余 {0} GB -> {1} GB，本次变化 {2}{3} GB" -f $freeBefore, $freeAfter, $(if ($delta -ge 0) { '+' } else { '' }), $delta) 'Cyan'
 Log ("[校验] 计划 {0} 项 / 成功 {1} / 失败或部分 {2}；动作累计删除 {3} MB" -f $planActions.Count, $done, $fail, $freedSumMB) 'Cyan'
-Log "提示: 若「实际变化」明显小于「动作累计」，说明有文件被占用或权限不足，日志中已逐项标注。" 'DarkGray'
+Log "提示: 若「实际变化」明显小于「动作累计」，通常是文件仍被进程占用——目录已清空，但空间要等进程退出或重启后才归还（浏览器缓存、Temp 最常见）；日志中已标注部分占用项。" 'DarkGray'
 
 $summary = [PSCustomObject]@{
     generatedAt = (Get-Date -Format 's')

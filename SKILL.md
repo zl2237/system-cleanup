@@ -73,7 +73,7 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
 2. 报告中标注安全等级：可安全删除 / 清空前确认（回收站）/ 谨慎（Prefetch、CBS）/ 仅报告（Installer）；同时看权限状态，`受限·需管理员` 的项不能当 0 GB
 3. 用户逐项或批量确认后写 junk-plan.json 执行（path 支持通配符，执行器会自动展开）
 4. **Windows 更新缓存**（`C:\Windows\SoftwareDistribution\Download`）常被服务占用，写计划时给该动作加 `"stopServices": ["wuauserv","bits","dosvc"]`，执行器会暂停并在清理后恢复；不加大概率清不掉
-5. 清理结束后重跑 junk-scan 对比差值，并把 `clean-result-*.json` 的实际释放量与计划对比
+5. 清理结束后重跑 junk-scan 对比差值，并把 `clean-result-*.json` 的实际释放量与计划对比；差值偏小多半是文件仍被进程占用（浏览器、Temp 最常见），目录已清空但空间要等进程退出或重启才归还。清理浏览器缓存前提醒用户退出 Edge/Chrome
 6. 建议用户后续开启 Windows"存储感知"
 
 ### 开发者缓存分级规则（dev-cache-scan）
