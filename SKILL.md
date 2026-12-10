@@ -14,12 +14,18 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
 1. **全部四项**
 2. **模块1 环境变量**：扫描并清理失效环境变量与 PATH 死条目
 3. **模块2 卸载残留**：找出已卸载软件遗留的孤儿目录
-4. **模块3 垃圾清理**：全盘扫描临时文件/日志/缓存/开发者缓存等可删文件，可选用大文件定位
+4. **模块3 垃圾清理**：按白名单扫描临时文件/日志/缓存/开发者缓存等可删文件，可选用大文件定位
 5. **模块4 磁盘规划**：磁盘功能划分、文件迁移、输出使用规范
+6. **C盘告急急救包**：先 `disk-inventory -Drives C:` + `largefile-scan` 出「占用总账」，再决定清哪块（推荐给"只想让 C 盘多出空间"的用户）
+
+**先体检再选模块**：用户只说"C 盘满了"时，先跑 `disk-inventory.ps1 -Drives C:` 和 `largefile-scan.ps1`，把可见/未归因占用与 Top 大文件摆出来，再让用户选模块，不要一上来让用户盲选。
 
 ## 通用安全规则（每个模块都适用）
 
 - 扫描脚本只读不删；清理脚本必须接收 PlanFile（用户确认后的清单）才执行
+- **先记基线**：清理前记录 C 盘剩余；`clean-executor` 会自动写 `clean-result-<时间>.json`（清理前后剩余、差值、每项实际释放），收尾必须引用它
+- **扫描要识别权限不足**：junk-scan 的 `Status` 出现「受限·需管理员」或「部分无权限」时不能当作 0 GB，需说明缺项并用管理员 PowerShell 重扫（只读扫描，提权安全）
+- **报告目录可不在 C 盘**：C 盘告急时用 `-OutDir D:\cleanup-report-<日期>`，避免报告和备份继续占用 C 盘
 - 涉及注册表写入/删除前，先 `reg export` 备份到输出目录
 - 输出目录默认 `$env:USERPROFILE\Desktop\cleanup-report-<日期>\`，所有报告、备份、日志集中存放
 - 脚本用 `powershell -NoProfile -ExecutionPolicy Bypass -File <path>` 运行；需要管理员权限的（HKLM、系统目录）脚本会自动 UAC 提权重启自身
@@ -63,10 +69,12 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
 清理: scripts/clean-executor.ps1 -PlanFile <输出目录>\junk-plan.json
 ```
 
-1. 扫描白名单：Windows/用户 Temp、更新缓存、回收站、缩略图缓存、DirectX 着色器、WER 错误报告、崩溃转储、Prefetch、CBS 日志、浏览器 Cache（Edge/Chrome）
-2. 报告中标注安全等级：可安全删除 / 清空前确认（回收站）/ 谨慎（Prefetch、CBS）
-3. 用户逐项或批量确认后写 junk-plan.json 执行；结束时报告释放空间
-4. 建议用户后续开启 Windows"存储感知"
+1. 扫描白名单：Windows/用户/其他用户的 Temp、更新缓存、回收站、缩略图缓存、DirectX/NVIDIA 着色器、WER、崩溃转储、Prefetch、CBS 日志、浏览器 Cache + Service Worker + GPUCache + Media Cache、VS Code/Discord/Slack 等 Electron 应用缓存；`C:\Windows\Installer` 仅报告
+2. 报告中标注安全等级：可安全删除 / 清空前确认（回收站）/ 谨慎（Prefetch、CBS）/ 仅报告（Installer）；同时看权限状态，`受限·需管理员` 的项不能当 0 GB
+3. 用户逐项或批量确认后写 junk-plan.json 执行（path 支持通配符，执行器会自动展开）
+4. **Windows 更新缓存**（`C:\Windows\SoftwareDistribution\Download`）常被服务占用，写计划时给该动作加 `"stopServices": ["wuauserv","bits","dosvc"]`，执行器会暂停并在清理后恢复；不加大概率清不掉
+5. 清理结束后重跑 junk-scan 对比差值，并把 `clean-result-*.json` 的实际释放量与计划对比
+6. 建议用户后续开启 Windows"存储感知"
 
 ### 开发者缓存分级规则（dev-cache-scan）
 
@@ -78,14 +86,18 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
 ## 模块 4：磁盘规划与迁移
 
 ```
-盘点: scripts/disk-inventory.ps1 -OutDir <输出目录>
+盘点: scripts/disk-inventory.ps1 -OutDir <输出目录> [-Drives C:]
 可选: scripts/largefile-scan.ps1 -Drives C:,D: -MinGB 1  # 文件级定位大块头, 补充目录级盘点
 迁移: scripts/migrate-runner.ps1 -PlanFile <输出目录>\migrate-plan.json
 ```
 
 这是交互最重的模块，**方案必须由 AI 出、用户确认后才能动文件**：
 
-1. 运行盘点：各盘容量 + 一级目录大小 + 用户目录/AppData 明细
+1. 运行盘点（`-Drives C:` 可只盘点 C 盘）：各盘容量 + 一级目录大小 + 用户账户明细 + AppData 明细 + **占用总账**
+   - 总账公式：已用 = 可见（目录+根文件）+ 未归因
+   - 未归因通常来自系统还原点、Windows 保留存储、NTFS 元数据、权限受限目录；WinSxS 已含在 Windows 目录内
+   - 先向用户解释差额，再谈迁移；差额很大时不要用"没找到大文件"下结论
+   - `hiberfil.sys` / `pagefile.sys` 只报告不自动改；若用户目标就是释放 C 盘，给出选项：关闭休眠 `powercfg /h off`（通常释放约等于内存容量）、把虚拟内存迁到其他盘（系统属性→高级→性能→虚拟内存），由用户决定
 2. AI 基于盘点结果拟《磁盘分工方案》：
    - C = 系统盘（只留系统和必须装 C 的软件）
    - 其余盘按用户现有习惯命名（如 开发盘/生活盘），不强制盘符
@@ -97,7 +109,8 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
    - 环境变量（*_HOME、缓存目录类）指向新位置
    - Maven settings.xml、.npmrc 等配置文件中的路径
    - 修改注册表后广播 WM_SETTINGCHANGE（脚本已内置）
-6. 输出《磁盘分工与使用规范.md》到桌面，包含：分工表、新软件决策表、目录登记、防膨胀守则（存储路径设置清单）
+6. **迁移后验证（必须实跑，不能只看日志）**：`mvn -v`、`npm config get cache`、`where python`；`$env:Path -split ';'` 中旧路径数量应为 0；`Get-ChildItem Env:` 检查 `*_HOME` 指向新位置；打开对应软件确认可用
+7. 输出《磁盘分工与使用规范.md》到桌面，包含：分工表、新软件决策表、目录登记、防膨胀守则（存储路径设置清单）
 
 ## PlanFile 格式（三个清理脚本通用）
 
@@ -107,13 +120,14 @@ description: "Windows 系统深度清理与磁盘整理工具集：失效环境�
     { "type": "removeEnv", "scope": "User", "name": "OLD_VAR" },
     { "type": "removePathEntry", "scope": "Machine", "entry": "D:\\gone\\bin" },
     { "type": "removeDir", "path": "C:\\Users\\x\\AppData\\Local\\DeadSoft" },
-    { "type": "cleanDir", "path": "C:\\Windows\\Temp", "keepEmpty": true }
+    { "type": "cleanDir", "path": "C:\\Windows\\Temp", "keepEmpty": true },
+    { "type": "cleanDir", "path": "C:\\Windows\\SoftwareDistribution\\Download", "stopServices": ["wuauserv","bits","dosvc"] }
   ]
 }
 ```
 
-说明：`cleanDir` 的 `keepEmpty` 省略时默认 `true`（保留目录壳，Temp 类系统位置必须保留）；`false` 时清空后连目录本身一并移除。
+说明：`cleanDir` 的 `keepEmpty` 省略时默认 `true`（保留目录壳，Temp 类系统位置必须保留）；`false` 时清空后连目录本身一并移除。`path` 支持通配符（如 `...\User Data\*\Cache`），执行器会先展开再逐个清理。`stopServices` 可选，执行器清理前暂停、清理后恢复（需管理员）。
 
 ## 收尾
 
-每个模块完成后：汇总释放空间/删除项数 → 写日志到输出目录 → 桌面只留最终规范文档（模块4）或简要结果，中间报告归档到输出目录，不堆积在桌面。
+每个模块完成后固定输出五项：① 清理前 C 盘剩余（基线）→ ② 实际释放量（引用 `clean-result-*.json`）→ ③ 当前剩余与差值 → ④ 复扫差异（若有）→ ⑤ 仍未处理/受限项及建议。桌面只留最终规范文档（模块4）或简要结果，中间报告归档到输出目录，不堆积在桌面。
