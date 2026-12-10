@@ -24,7 +24,12 @@ foreach ($r in $roots) {
     Get-ChildItem $r -EA SilentlyContinue | ForEach-Object {
         $p = Get-ItemProperty $_.PSPath -EA SilentlyContinue
         if ($p.DisplayName) {
-            $installed += [PSCustomObject]@{ Name = $p.DisplayName; Location = $p.InstallLocation; Uninstall = $p.UninstallString }
+            $sizeMB = $null
+            if ($p.EstimatedSize) { $sizeMB = [math]::Round([double]$p.EstimatedSize/1024, 1) }
+            $installed += [PSCustomObject]@{
+                Name = $p.DisplayName; Location = $p.InstallLocation
+                Uninstall = $p.UninstallString; SizeMB = $sizeMB; InstallDate = $p.InstallDate
+            }
         }
     }
 }
@@ -69,6 +74,11 @@ foreach ($l in $locs) {
 $rpt = New-Object System.Collections.Generic.List[string]
 $rpt.Add("卸载残留扫描  $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')   已安装软件 $($installed.Count) 个 / 高发区目录 $($dirs.Count) 个")
 $rpt.Add("交叉比对需 AI 完成: dirs.json 中无法对应 installed.json 任何软件、且长期未更新的目录 = 疑似孤儿")
+$rpt.Add("")
+$rpt.Add("===== 已安装软件体积 Top 20（卸载候选参考；EstimatedSize 来自注册表，部分软件未提供） =====")
+$installed | Where-Object { $_.SizeMB } | Sort-Object SizeMB -Descending | Select-Object -First 20 | ForEach-Object {
+    $rpt.Add(('{0,9} MB  {1}' -f $_.SizeMB, $_.Name))
+}
 $rpt.Add("")
 foreach ($g in ($dirs | Group-Object Zone)) {
     $rpt.Add("===== $($g.Name) =====")
