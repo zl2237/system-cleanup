@@ -8,8 +8,11 @@
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File app-cache-scan.ps1 -OutDir "$env:USERPROFILE\Desktop\cleanup-report"
 #>
-param([string]$OutDir = "$env:USERPROFILE\Desktop\cleanup-report-$(Get-Date -Format 'yyyyMMdd')",
-      [string]$HomeDir = $env:USERPROFILE)
+param(
+    [string]$OutDir = "$env:USERPROFILE\Desktop\cleanup-report-$(Get-Date -Format 'yyyyMMdd')",
+    [string]$HomeDir = $env:USERPROFILE,
+    [switch]$IncludeOtherUsers
+)
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
@@ -23,6 +26,19 @@ function Measure-Target([string]$p) {
             ForEach-Object { $size += $_.Length; $count++ }
     }
     return [PSCustomObject]@{ GB = [math]::Round($size / 1GB, 3); Files = $count }
+}
+
+function Measure-Paths([string[]]$paths) {
+    $size = [int64]0; $count = 0; $denied = $false
+    foreach ($p in $paths) {
+        foreach ($r in @(Resolve-Path -Path $p -EA SilentlyContinue | ForEach-Object { $_.Path })) {
+            $errs = @()
+            Get-ChildItem -LiteralPath $r -Recurse -Force -File -EA SilentlyContinue -ErrorVariable +errs |
+                ForEach-Object { $size += $_.Length; $count++ }
+            if ($errs.Count -gt 0) { $denied = $true }
+        }
+    }
+    return [PSCustomObject]@{ GB = [math]::Round($size / 1GB, 3); Files = $count; Denied = $denied }
 }
 
 # Steam 安装目录（注册表优先）
@@ -68,6 +84,32 @@ foreach ($t in $targets) {
         GB = $m.GB; Files = $m.Files; Note = $t.Note
     }
 }
+# 其他用户账户（多用户机器常是隐藏大头；需管理员权限，受限时标注）
+if ($IncludeOtherUsers -and (Test-Path 'C:\Users')) {
+    $me = Split-Path -Leaf $HomeDir
+    foreach ($u in (Get-ChildItem 'C:\Users' -Directory -Force -EA SilentlyContinue)) {
+        if ($u.Name -ieq $me) { continue }
+        if ($u.Name -in @('Public', 'Default', 'Default User', 'All Users')) { continue }
+        if ($u.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $paths = @(
+            "$($u.FullName)\Documents\WeChat Files",
+            "$($u.FullName)\Documents\xwechat_files",
+            "$($u.FullName)\Documents\Tencent Files",
+            "$($u.FullName)\Documents\WXWork",
+            "$($u.FullName)\AppData\Roaming\DingTalk",
+            "$($u.FullName)\AppData\Roaming\Lark",
+            "$($u.FullName)\AppData\Roaming\Microsoft\Teams"
+        )
+        $m = Measure-Paths $paths
+        if ($m.GB -eq 0 -and -not $m.Denied) { continue }
+        $note = if ($m.Denied) { '部分目录无权限，数字偏小；请用管理员重跑' } else { '含聊天记录/接收文件，仅报告' }
+        $rows += [PSCustomObject]@{
+            Name = "其他账户 $($u.Name) 应用数据"; Path = "$($u.FullName)\Documents, AppData\Roaming"; Level = 'report'
+            GB = $m.GB; Files = $m.Files; Note = $note
+        }
+    }
+}
+
 $rows = @($rows | Sort-Object GB -Descending)
 
 [IO.File]::WriteAllText("$OutDir\app-cache.json", ($rows | ConvertTo-Json -Depth 3), [Text.UTF8Encoding]::new($false))
