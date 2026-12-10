@@ -187,6 +187,7 @@ foreach ($d in (Get-ChildItem -LiteralPath $HomeDir -Directory -Force -EA Silent
 }
 foreach ($sub in 'Local','Roaming') {
     foreach ($d in (Get-ChildItem -LiteralPath "$HomeDir\AppData\$sub" -Directory -Force -EA SilentlyContinue)) {
+        if (Test-Reparse $d) { continue }   # Application Data 等兼容性 junction 不能计入
         $st = Get-DirStat $d.FullName
         if ($st.GB -gt 0.3) { $appdataDirs += [PSCustomObject]@{ Zone = $sub; Name = $d.Name; GB = $st.GB; LastWrite = $d.LastWriteTime.ToString('yyyy-MM') } }
     }
