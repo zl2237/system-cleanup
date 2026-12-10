@@ -11,11 +11,20 @@
       { "type": "removeDir",       "path": "C:\\Users\\x\\AppData\\Local\\DeadSoft" },
       { "type": "cleanDir",        "path": "C:\\Windows\\Temp", "keepEmpty": true },
       { "type": "cleanDir",        "path": "C:\\Windows\\SoftwareDistribution\\Download",
-        "stopServices": ["wuauserv","bits","dosvc"] }
+        "stopServices": ["wuauserv","bits","dosvc"] },
+      { "type": "dismCleanup",        "resetBase": false },
+      { "type": "deleteShadowCopies", "all": true },
+      { "type": "deleteShadowCopies", "deleteOldest": 2 },
+      { "type": "disableReservedStorage" },
+      { "type": "disableHibernate" }
   ] }
   keepEmpty 省略时默认 true(保留目录壳, Temp类系统位置必须保留); false 时清空后连目录本身一并移除
   path 支持通配符(如 ...\User Data\*\Cache)，执行器会展开后再逐个清理
   stopServices 可选：清理前后自动暂停/恢复这些服务（需管理员），用于更新缓存等被占用的目录
+  dismCleanup: DISM StartComponentCleanup 清理 WinSxS；resetBase=true 额外执行 ResetBase(之后不可卸载已安装更新)
+  deleteShadowCopies: all=true 删除全部还原点/卷影副本; deleteOldest=N 只删最旧 N 个
+  disableReservedStorage: 关闭 Windows 保留存储; disableHibernate: powercfg /h off(会删除 hiberfil.sys)
+  以上四类动作均需管理员，且耗时长，执行前确认用户已关闭相关软件
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File clean-executor.ps1 -PlanFile plan.json -OutDir report
 #>
@@ -31,6 +40,7 @@ $needAdmin = $false
 foreach ($a in $planActions) {
     if ($a.scope -eq 'Machine') { $needAdmin = $true }
     if ($a.stopServices) { $needAdmin = $true }
+    if ($a.type -in 'dismCleanup','deleteShadowCopies','disableReservedStorage','disableHibernate') { $needAdmin = $true }
     if ($a.path -and ($a.path -like "$env:ProgramFiles*" -or $a.path -like "${env:ProgramFiles(x86)}*" -or $a.path -like 'C:\ProgramData*' -or $a.path -like 'C:\Windows*')) { $needAdmin = $true }
 }
 if ($needAdmin) {
@@ -170,6 +180,62 @@ foreach ($a in $planActions) {
                 }
                 $results.Add([PSCustomObject]@{ type='cleanDir'; target=$a.path; freedMB=[math]::Round($freed/1MB,1) })
             }
+        }
+        'dismCleanup' {
+            $dismArgs = @('/Online', '/Cleanup-Image', '/StartComponentCleanup')
+            $resetBase = [bool]$a.resetBase
+            if ($resetBase) { $dismArgs += '/ResetBase' }
+            Log ("[DISM] 开始组件存储清理{0}（耗时较长，请勿关闭窗口）..." -f $(if ($resetBase) { '（含 ResetBase，完成后无法卸载已安装更新）' } else { '' })) 'Yellow'
+            $out = & dism.exe @dismArgs 2>&1 | ForEach-Object { $_.ToString() }
+            $code = $LASTEXITCODE
+            $out | Select-Object -Last 6 | ForEach-Object { Log "  $_" 'DarkGray' }
+            if ($code -eq 0) { Log '[DISM] 组件存储清理完成' 'Green'; $done++ }
+            else { Log "[DISM] 执行失败，退出码 $code" 'Red'; $fail++ }
+            $results.Add([PSCustomObject]@{ type = 'dismCleanup'; target = 'WinSxS'; resetBase = $resetBase; exitCode = $code })
+        }
+        'deleteShadowCopies' {
+            if ($a.all) {
+                Log '[卷影] 正在删除全部系统还原点/卷影副本...' 'Yellow'
+                $out = & vssadmin.exe delete shadows /all /quiet 2>&1 | ForEach-Object { $_.ToString() }
+                $code = $LASTEXITCODE
+                $out | Select-Object -Last 3 | ForEach-Object { Log "  $_" 'DarkGray' }
+                if ($code -eq 0) { Log '[卷影] 已删除全部卷影副本' 'Green'; $done++ }
+                else { Log "[卷影] 删除失败，退出码 $code" 'Red'; $fail++ }
+                $results.Add([PSCustomObject]@{ type = 'deleteShadowCopies'; target = 'all'; exitCode = $code })
+            } elseif ($a.deleteOldest) {
+                $n = [int]$a.deleteOldest
+                $copies = @(Get-CimInstance -ClassName Win32_ShadowCopy -EA SilentlyContinue | Sort-Object InstallDate | Select-Object -First $n)
+                if ($copies.Count -eq 0) { Log '[卷影] 没有可删除的卷影副本' 'DarkGray' }
+                else {
+                    $removed = 0
+                    foreach ($c in $copies) {
+                        try { Remove-CimInstance -InputObject $c -EA Stop; $removed++ }
+                        catch { Log "[卷影] 删除失败: $($c.ID)" 'Red' }
+                    }
+                    Log "[卷影] 已删除最旧 $removed 个卷影副本（请求 $n 个）" 'Green'
+                    if ($removed -gt 0) { $done++ } else { $fail++ }
+                    $results.Add([PSCustomObject]@{ type = 'deleteShadowCopies'; target = 'oldest'; requested = $n; removed = $removed })
+                }
+            } else {
+                Log '[卷影] 计划未指定 all 或 deleteOldest，跳过' 'Yellow'; $fail++
+            }
+        }
+        'disableReservedStorage' {
+            Log '[保留存储] 正在关闭 Windows 保留存储...' 'Yellow'
+            $out = & dism.exe /Online /Set-ReservedStorageState /State:Disabled 2>&1 | ForEach-Object { $_.ToString() }
+            $code = $LASTEXITCODE
+            $out | Select-Object -Last 4 | ForEach-Object { Log "  $_" 'DarkGray' }
+            if ($code -eq 0) { Log '[保留存储] 已关闭' 'Green'; $done++ }
+            else { Log "[保留存储] 关闭失败，退出码 $code" 'Red'; $fail++ }
+            $results.Add([PSCustomObject]@{ type = 'disableReservedStorage'; target = 'ReservedStorage'; exitCode = $code })
+        }
+        'disableHibernate' {
+            Log '[休眠] 正在关闭休眠（将删除 hiberfil.sys）...' 'Yellow'
+            & powercfg.exe /hibernate off 2>&1 | Out-Null
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { Log '[休眠] 已关闭，hiberfil.sys 释放约等于内存容量' 'Green'; $done++ }
+            else { Log "[休眠] 关闭失败，退出码 $code" 'Red'; $fail++ }
+            $results.Add([PSCustomObject]@{ type = 'disableHibernate'; target = 'hiberfil.sys'; exitCode = $code })
         }
         default { Log "[跳过] 未知类型 $($a.type)" 'Yellow' }
     }
