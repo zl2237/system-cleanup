@@ -1,0 +1,29 @@
+name: ps-check
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 语法 / 路径 / BOM 自检
+        shell: powershell
+        run: .\scripts\self-check.ps1 -Strict
+
+      - name: PSScriptAnalyzer（仅 Error 级）
+        shell: powershell
+        run: |
+          Set-PSRepository PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -AllowClobber
+          $r = Invoke-ScriptAnalyzer -Path .\scripts -Recurse -Severity Error
+          if ($r) { $r | Format-Table -AutoSize | Out-String -Width 200; exit 1 }
+          Write-Host 'PSScriptAnalyzer: 无 Error'
